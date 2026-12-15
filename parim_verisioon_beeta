@@ -44,7 +44,6 @@ KUUPAEVA_VORMING = "%d.%m.%Y"
 KATEGOORIATE_FAIL = "kategooriad.csv"
 
 
-# ---------- Alfaversiooni funktsioonid (muutmata) ----------
 
 def leia_kaupmees(selgitus):
     """Leia kaardimakse selgitusest poe nimi.
@@ -129,7 +128,6 @@ def prindi_kulud(kulud):
     print(f"{'KOKKU':<16}{euro(kokku):>12}")
 
 
-# ---------- Beetaversiooni uued funktsioonid ----------
 
 def lae_kategooriad():
     """Lae failist kasutaja salvestatud märksõnad MARKSONAD sõnastikku."""
