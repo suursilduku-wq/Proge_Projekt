@@ -4,10 +4,10 @@ Autorid:  Uku Suursild, Henry Martti Niin
 
 Kirjeldus:
     Programm loeb Coop Panga CSV-väljavõtte ja jagab kulud märksõnade
-    järgi kategooriatesse. Kategoriseerimata kulud saab ise kategooriasse
-    panna (valikud salvestatakse faili kategooriad.csv). Lisaks leiab
-    programm korduvad kulud ja ennustab, kas raha jätkub järgmise
-    õppetoetuseni.
+    järgi kategooriatesse. Menüüst saab vaadata kulusid kategooriate
+    kaupa, panna kategoriseerimata kulud ise õigesse kategooriasse
+    (valikud salvestatakse faili kategooriad.csv), leida korduvad kulud
+    ja ennustada, millal raha enne järgmist õppetoetust otsa saab.
 
 Kasutatud allikad:
     - Pythoni csv- ja datetime-mooduli dokumentatsioon (docs.python.org)
@@ -21,62 +21,78 @@ Sisend:
 
 import csv
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 
-# Märksõna (väikeste tähtedega) -> kategooria. Esimene sobiv märksõna
-# võidab, seega "apteek" on enne "konsum".
+# Vaikimisi märksõnad (väikeste tähtedega) -> kategooria. Järjekord on
+# oluline: esimene sobiv märksõna võidab, seega "apteek" on enne "konsum".
 VAIKIMISI_MARKSONAD = {
-    "apteek": "Tervis",
+    "apteek": "Tervis", "apte": "Tervis",
     "konsum": "Toit", "maksimark": "Toit", "rimi": "Toit",
-    "selver": "Toit", "lidl": "Toit", "maxima": "Toit",
+    "selver": "Toit", "lidl": "Toit", "maxima": "Toit", "prisma": "Toit",
     "wolt": "Toidukuller", "bolt.eu/d": "Toidukuller",
     "bolt": "Transport", "elron": "Transport",
     "spotify": "Meelelahutus", "kino": "Meelelahutus",
-    "moku": "Väljas käimine", "kohvik": "Väljas käimine",
-    "cafe": "Väljas käimine",
+    "moku": "Väljas käimine", "pahad poisid": "Väljas käimine",
+    "kohvik": "Väljas käimine", "cafe": "Väljas käimine",
     "uhiselamu": "Elamine",
     "rahasahtlisse": "Säästmine",
 }
 
+# Fail, kuhu salvestatakse kasutaja enda määratud kategooriad.
 KATEGOORIATE_FAIL = "kategooriad.csv"
+
+# Neid ei arvestata päevakulus: üür on kord kuus, säästmine pole kulu.
+MITTE_PAEVAKULU = {"Elamine", "Säästmine"}
+
+KUUPAEVA_VORMING = "%d.%m.%Y"
+
+# Kasutatavad märksõnad, täidetakse funktsioonis lae_marksonad().
+marksonad = {}
 
 
 def lae_marksonad():
-    """Tagasta märksõnad: kõigepealt kasutaja omad failist, siis vaikimisi.
-
-    Kasutaja märksõnad on eespool, et need võidaksid vaikimisi omasid.
-    """
-    marksonad = {}
+    """Lae kasutaja märksõnad failist, nende järele vaikimisi omad."""
+    marksonad.clear()
     if os.path.exists(KATEGOORIATE_FAIL):
         with open(KATEGOORIATE_FAIL, encoding="utf-8") as fail:
             for rida in csv.reader(fail, delimiter=";"):
-                marksonad[rida[0]] = rida[1]
-    for markson in VAIKIMISI_MARKSONAD:
-        if markson not in marksonad:
-            marksonad[markson] = VAIKIMISI_MARKSONAD[markson]
-    return marksonad
+                if len(rida) == 2:
+                    marksonad[rida[0]] = rida[1]
+    for markson, kategooria in VAIKIMISI_MARKSONAD.items():
+        marksonad.setdefault(markson, kategooria)
 
 
 def salvesta_markson(markson, kategooria):
-    """Lisa märksõna ja kategooria faili kategooriad.csv lõppu."""
+    """Lisa märksõna faili kategooriad.csv ja lae märksõnad uuesti."""
     with open(KATEGOORIATE_FAIL, "a", encoding="utf-8", newline="") as fail:
         csv.writer(fail, delimiter=";").writerow([markson, kategooria])
+    lae_marksonad()
+
+
+def leia_kategooria(tehing):
+    """Tagasta tehingu kategooria esimese sobiva märksõna järgi."""
+    tekst = (tehing["saaja"] + " " + tehing["selgitus"]).lower()
+    for markson, kategooria in marksonad.items():
+        if markson in tekst:
+            return kategooria
+    return "Muu"
 
 
 def leia_kaupmees(selgitus):
     """Leia kaardimakse selgitusest poe nimi.
 
     Näide: "POS: 1111 22** **** 3333, 05.10.2026 14:01, UJULA KONSUM \\..."
-    -> "UJULA KONSUM" (kolmas komaga osa, enne kaldkriipsu).
+    -> "UJULA KONSUM". Tellimuse number lõpust eemaldatakse:
+    "BOLT.EU/R/2610040120" -> "BOLT.EU/R".
     """
     osad = selgitus.split(", ", 2)
     if len(osad) < 3:
-        return selgitus
+        return selgitus.strip()
     nimi = osad[2].split("\\")[0].strip()
-    # Bolti nime lõpus on iga sõidu oma number: "BOLT.EU/R/2610040120".
-    if nimi.startswith("BOLT"):
-        nimi = nimi[:9]
+    algus, _, lopp = nimi.rpartition("/")
+    if algus and lopp.isdigit():
+        nimi = algus
     return nimi
 
 
@@ -88,40 +104,39 @@ def loe_fail(failinimi):
     tehingud = []
     with open(failinimi, encoding="utf-8-sig") as fail:
         lugeja = csv.DictReader(fail, delimiter=";")
-        if "Saaja/maksja nimi" not in lugeja.fieldnames:
+        if "Saaja/maksja nimi" not in (lugeja.fieldnames or []):
             raise ValueError("See ei ole Coop Panga väljavõte.")
         for rida in lugeja:
-            saaja = rida["Saaja/maksja nimi"]
-            # Kaardimaksel on saaja asemel kaardi number.
-            if saaja.startswith("Kaart") or saaja == "":
-                saaja = leia_kaupmees(rida["Selgitus"])
-            tehingud.append({
-                "kuupaev": datetime.strptime(rida["Kuupäev"], "%d.%m.%Y"),
-                "saaja": saaja,
-                "selgitus": rida["Selgitus"],
-                "summa": float(rida["Summa"].replace(",", ".")),
-            })
+            try:
+                selgitus = rida["Selgitus"].strip()
+                saaja = rida["Saaja/maksja nimi"].strip()
+                # Kaardimaksel on saaja asemel kaardi number.
+                if saaja.startswith("Kaart") or saaja == "":
+                    saaja = leia_kaupmees(selgitus)
+                tehingud.append({
+                    "kuupaev": datetime.strptime(
+                        rida["Kuupäev"], KUUPAEVA_VORMING).date(),
+                    "saaja": saaja,
+                    "selgitus": selgitus,
+                    "summa": float(rida["Summa"].replace(",", ".")),
+                })
+            except (ValueError, KeyError):
+                continue  # vigane rida, jätame vahele
+    tehingud.sort(key=lambda t: t["kuupaev"])
     return tehingud
-
-
-def lisa_kategooriad(tehingud, marksonad):
-    """Lisa igale tehingule kategooria esimese sobiva märksõna järgi."""
-    for tehing in tehingud:
-        tekst = (tehing["saaja"] + " " + tehing["selgitus"]).lower()
-        tehing["kategooria"] = "Muu"
-        for markson in marksonad:
-            if markson in tekst:
-                tehing["kategooria"] = marksonad[markson]
-                break
 
 
 def kulud(tehingud):
     """Tagasta ainult kulutused (summa < 0, mitte säästmine)."""
-    tulemus = []
-    for tehing in tehingud:
-        if tehing["summa"] < 0 and tehing["kategooria"] != "Säästmine":
-            tulemus.append(tehing)
-    return tulemus
+    return [t for t in tehingud
+            if t["summa"] < 0 and leia_kategooria(t) != "Säästmine"]
+
+
+def perioodi_paevad(tehingud):
+    """Tagasta, mitu päeva väljavõte hõlmab (vähemalt 1)."""
+    if not tehingud:
+        return 1
+    return (tehingud[-1]["kuupaev"] - tehingud[0]["kuupaev"]).days + 1
 
 
 def euro(summa):
@@ -133,119 +148,125 @@ def prindi_kulud(tehingud):
     """Prindi kulud kategooriate kaupa: summa ja protsent kogukulust."""
     summad = {}
     for tehing in kulud(tehingud):
-        kategooria = tehing["kategooria"]
+        kategooria = leia_kategooria(tehing)
         summad[kategooria] = summad.get(kategooria, 0) - tehing["summa"]
     kokku = sum(summad.values())
     if kokku == 0:
         print("Kulusid ei leitud.")
         return
-    for kategooria in sorted(summad, key=summad.get, reverse=True):
-        summa = summad[kategooria]
+    for kategooria, summa in sorted(summad.items(), key=lambda x: x[1],
+                                    reverse=True):
         print(f"{kategooria:<16}{euro(summa):>12}{summa / kokku:>6.0%}")
     print("-" * 34)
     print(f"{'KOKKU':<16}{euro(kokku):>12}")
 
 
-def margenda_kulud(tehingud, marksonad):
-    """Lase kasutajal "Muu" alla jäänud saajatele kategooria valida.
+def margenda_kulud(tehingud):
+    """Lase kasutajal "Muu" alla jäänud kuludele numbriga kategooria valida.
 
-    Valik tehakse numbriga ja salvestatakse faili kategooriad.csv.
+    Kulud on saaja kaupa; iga valik salvestatakse faili kategooriad.csv.
     """
-    saajad = []
+    saajad = {}  # saaja -> [tehingute arv, summa]
     for tehing in kulud(tehingud):
-        if tehing["kategooria"] == "Muu" and tehing["saaja"] not in saajad:
-            saajad.append(tehing["saaja"])
+        if leia_kategooria(tehing) == "Muu":
+            arv, summa = saajad.get(tehing["saaja"], [0, 0])
+            saajad[tehing["saaja"]] = [arv + 1, summa - tehing["summa"]]
     if not saajad:
         print("Kõik kulud on juba kategoriseeritud.")
         return
 
-    for saaja in saajad:
+    for saaja, (arv, summa) in saajad.items():
         kategooriad = sorted(set(marksonad.values()) - {"Säästmine"})
-        print(f"\nKategoriseerimata: {saaja}")
-        for nr in range(len(kategooriad)):
-            print(f"  {nr + 1} {kategooriad[nr]}")
+        print(f"\n{saaja}: {arv} tehing(ut), kokku {euro(summa)}")
+        for nr, kategooria in enumerate(kategooriad, start=1):
+            print(f"  {nr} {kategooria}")
         print("  0 Uus kategooria   Enter = jäta vahele   q = lõpeta")
-        valik = input("Vali: ").strip()
+        valik = input("Vali: ").strip().lower()
 
         if valik == "q":
             break
-        elif valik == "0":
+        if valik == "0":
             kategooria = input("Uue kategooria nimi: ").strip().capitalize()
         elif valik.isdigit() and 1 <= int(valik) <= len(kategooriad):
             kategooria = kategooriad[int(valik) - 1]
         else:
-            continue
-        if kategooria != "":
+            kategooria = ""
+        if kategooria:
             salvesta_markson(saaja.lower(), kategooria)
-            marksonad[saaja.lower()] = kategooria
             print(f"Salvestatud: {saaja} → {kategooria}")
-    lisa_kategooriad(tehingud, marksonad)
 
 
-def prindi_korduvad(tehingud):
-    """Prindi saajad, kellele on makstud vähemalt 3 korda.
+def prindi_korduvad(tehingud, piir=3):
+    """Prindi saajad, kellele on makstud vähemalt `piir` korda.
 
-    Aastane summa on hinnang: kuu kulu * 12.
+    Aastane summa on hinnang perioodi kulude põhjal.
     """
-    korrad = {}
-    summad = {}
+    saajad = {}
     for tehing in kulud(tehingud):
-        saaja = tehing["saaja"]
-        korrad[saaja] = korrad.get(saaja, 0) + 1
-        summad[saaja] = summad.get(saaja, 0) - tehing["summa"]
-    leitud = False
-    for saaja in sorted(summad, key=summad.get, reverse=True):
-        if korrad[saaja] >= 3:
-            leitud = True
-            print(f"{saaja[:22]:<22}{korrad[saaja]:>3} korda"
-                  f"{euro(summad[saaja]):>11}"
-                  f"   aastas ~{summad[saaja] * 12:.0f} €")
-    if not leitud:
+        arv, summa = saajad.get(tehing["saaja"], (0, 0))
+        saajad[tehing["saaja"]] = (arv + 1, summa - tehing["summa"])
+    paevad = perioodi_paevad(tehingud)
+    korduvad = [(s, arv, summa) for s, (arv, summa) in saajad.items()
+                if arv >= piir]
+    if not korduvad:
         print("Korduvaid kulusid ei leitud.")
+    for saaja, arv, summa in sorted(korduvad, key=lambda x: x[2],
+                                    reverse=True):
+        print(f"{saaja[:22]:<22}{arv:>3} korda{euro(summa):>11}"
+              f"   aastas ~{summa / paevad * 365:.0f} €")
+
+
+def jargmine_toetus(tehingud):
+    """Paku järgmise õppetoetuse kuupäev (vaikimisi järgmise kuu 1.)."""
+    tana = date.today()
+    toetused = [t["kuupaev"] for t in tehingud
+                if t["summa"] > 0 and "toetus" in t["selgitus"].lower()]
+    paev = min(toetused[-1].day, 28) if toetused else 1
+    kuup = date(tana.year, tana.month, 1) + timedelta(days=32)
+    kuup = kuup.replace(day=paev)
+    if toetused and date(tana.year, tana.month, paev) > tana:
+        kuup = date(tana.year, tana.month, paev)
+    return kuup
 
 
 def ennusta(tehingud):
-    """Ennusta, kas raha jätkub järgmise kuu 1. kuupäevani (toetuseni)."""
+    """Küsi kontojääk ja ennusta, kas raha jätkub järgmise toetuseni."""
     while True:
         try:
-            jaak = float(input("Kui palju raha on kontol (€)? ")
+            jaak = float(input("Kui palju raha on praegu kontol (€)? ")
                          .replace(",", "."))
             break
         except ValueError:
             print("Palun sisesta arv, nt 112,40")
 
-    # Keskmine päevakulu ilma üürita (üür on kord kuus).
-    kokku = 0
-    for tehing in kulud(tehingud):
-        if tehing["kategooria"] != "Elamine":
-            kokku -= tehing["summa"]
-    paevi_valjavottes = (tehingud[-1]["kuupaev"]
-                         - tehingud[0]["kuupaev"]).days + 1
-    paevakulu = kokku / paevi_valjavottes
-
     tana = date.today()
-    if tana.month == 12:
-        toetus = date(tana.year + 1, 1, 1)
-    else:
-        toetus = date(tana.year, tana.month + 1, 1)
-    paevi = (toetus - tana).days
-    alles = jaak - paevakulu * paevi
+    toetus = jargmine_toetus(tehingud)
+    paevakulu = sum(-t["summa"] for t in kulud(tehingud)
+                    if leia_kategooria(t) not in MITTE_PAEVAKULU
+                    ) / perioodi_paevad(tehingud)
+    paevi = max((toetus - tana).days, 1)
+    jaak_toetusel = jaak - paevakulu * paevi
 
-    print(f"\nKeskmine päevakulu: {euro(paevakulu)}")
-    print(f"Toetuseni ({toetus:%d.%m.%Y}) on {paevi} päeva.")
-    if alles >= 0:
-        print(f"Raha jätkub. Toetuse päevaks jääb alles {euro(alles)}.")
+    print(f"\nJärgmine õppetoetus: {toetus:%d.%m.%Y} ({paevi} päeva)")
+    print(f"Keskmine päevakulu (ilma üüri ja säästmiseta): "
+          f"{euro(paevakulu)}")
+    if paevakulu == 0 or jaak_toetusel >= 0:
+        print(f"Raha jätkub. Toetuse päevaks jääb umbes "
+              f"{euro(jaak_toetusel)}.")
     else:
-        print(f"Raha jääb puudu {euro(-alles)}. Et raha jätkuks, "
-              f"kuluta päevas kuni {euro(jaak / paevi)}.")
+        otsas = tana + timedelta(days=int(jaak / paevakulu))
+        print(f"Raha saab otsa umbes {otsas:%d.%m.%Y}, "
+              f"{(toetus - otsas).days} päeva enne toetust.")
+        print(f"Et raha jätkuks, kuluta päevas kuni {euro(jaak / paevi)}.")
 
 
 def main():
     """Loe väljavõte ja näita menüüd, kuni kasutaja väljub."""
     print("=== Tudengi kulude analüüsija ===")
     print("Programm loeb Coop Panga CSV-väljavõtet.")
+    lae_marksonad()
     while True:
-        failinimi = input("Faili nimi (nt naidis_valjavote.csv): ")
+        failinimi = input("Faili nimi (nt naidis_valjavote.csv): ").strip()
         try:
             tehingud = loe_fail(failinimi)
             break
@@ -253,30 +274,24 @@ def main():
             print("Faili ei leitud. Kas fail on programmiga samas kaustas?")
         except ValueError as viga:
             print(viga, "Laadi väljavõte alla Coop Panga internetipangast.")
-
-    marksonad = lae_marksonad()
-    lisa_kategooriad(tehingud, marksonad)
     print(f"Laetud {len(tehingud)} tehingut.")
 
+    menuu = {"1": ("Kulud kategooriate kaupa", prindi_kulud),
+             "2": ("Kategoriseeri kulud", margenda_kulud),
+             "3": ("Korduvad kulud", prindi_korduvad),
+             "4": ("Millal raha otsa saab?", ennusta)}
     while True:
-        print("\n1 – Kulud kategooriate kaupa")
-        print("2 – Kategoriseeri kulud")
-        print("3 – Korduvad kulud")
-        print("4 – Kas raha jätkub toetuseni?")
-        print("0 – Välju")
-        valik = input("Vali: ")
         print()
-        if valik == "1":
-            prindi_kulud(tehingud)
-        elif valik == "2":
-            margenda_kulud(tehingud, marksonad)
-        elif valik == "3":
-            prindi_korduvad(tehingud)
-        elif valik == "4":
-            ennusta(tehingud)
-        elif valik == "0":
+        for nr, (nimi, _) in menuu.items():
+            print(f"{nr} – {nimi}")
+        print("0 – Välju")
+        valik = input("Vali: ").strip()
+        print()
+        if valik == "0":
             print("Head aega!")
             break
+        if valik in menuu:
+            menuu[valik][1](tehingud)
         else:
             print("Tundmatu valik, proovi uuesti.")
 
